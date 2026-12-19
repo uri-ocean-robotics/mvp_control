@@ -297,6 +297,10 @@ namespace ctrl {
         //! @brief A variable holds the controller status
         bool m_enabled;
 
+        //! @brief Handle of the parameter callback for the PID gains
+        rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
+            m_param_update_handle;
+
         //! @brief Dynamic configure server for PID configuration
         // std::shared_ptr<dynamic_reconfigure::Server<mvp_control::PIDConfig>>
             // m_dynconf_pid_server;
@@ -374,9 +378,20 @@ namespace ctrl {
          * is exist or not. Returns false if the operation requested is invalid.
          *
          * @param mode
+         * @param reload load the gains of the mode again, even if it is active
          * @return
          */
-        bool f_amend_control_mode(std::string mode);
+        bool f_amend_control_mode(std::string mode, bool reload = false);
+
+        /** @brief Parameter callback for the PID gains
+         *
+         * Called after control_modes/<mode>/<dof>/<p|i|d|v|pid_max|pid_min>
+         * parameters change at runtime. Stores the new values in the mode and
+         * reloads the gains if the mode is active.
+         *
+         * @param parameters
+         */
+        void f_cb_param_update(const std::vector<rclcpp::Parameter> &parameters);
 
         /** @brief Amends controllers set point
          *

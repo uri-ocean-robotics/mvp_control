@@ -2019,6 +2019,11 @@ void MvpControlROS::f_load_control_config()
 
     f_amend_control_mode(*modes.begin());
 
+    // runtime gain changes; registered after the gains are declared
+    m_param_update_handle = this->add_post_set_parameters_callback(
+        std::bind(&MvpControlROS::f_cb_param_update, this, std::placeholders::_1)
+    );
+
 }
 
 
@@ -2127,9 +2132,9 @@ Eigen::MatrixXd MvpControlROS::f_angular_velocity_transform(const geometry_msgs:
     return transform;
 }
 
-bool MvpControlROS::f_amend_control_mode(std::string mode) {
+bool MvpControlROS::f_amend_control_mode(std::string mode, bool reload) {
     if(!mode.empty()) {
-        if(mode == m_control_mode) {
+        if(mode == m_control_mode && !reload) {
             // nothing should change. Operation valid
             return true;
         }
@@ -2255,7 +2260,11 @@ bool MvpControlROS::f_amend_control_mode(std::string mode) {
 
         m_mvp_control->update_freedoms(found->dofs);
         
-        RCLCPP_INFO_STREAM(this->get_logger(), "Controller mode changed to " << mode);
+        if(reload) {
+            RCLCPP_INFO_STREAM(this->get_logger(), "Controller gains reloaded for mode " << mode);
+        } else {
+            RCLCPP_INFO_STREAM(this->get_logger(), "Controller mode changed to " << mode);
+        }
 
         // mode is not empty. mode is in the modes list. operation is valid.
         return true;
@@ -2266,6 +2275,79 @@ bool MvpControlROS::f_amend_control_mode(std::string mode) {
     }
 }
 
+
+void MvpControlROS::f_cb_param_update(
+    const std::vector<rclcpp::Parameter> &parameters) {
+    const std::string prefix = std::string(CONF_CONTROL_MODES) + "/";
+    bool reload = false;
+
+    for(const auto &param : parameters) {
+        // control_modes/<mode>/<dof>/<gain>
+        const std::string &name = param.get_name();
+        if(name.rfind(prefix, 0) != 0 ||
+           param.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE) {
+            continue;
+        }
+
+        const size_t mode_end = name.find('/', prefix.size());
+        if(mode_end == std::string::npos) {
+            continue;
+        }
+        const size_t dof_end = name.find('/', mode_end + 1);
+        if(dof_end == std::string::npos) {
+            continue;
+        }
+        const std::string mode = name.substr(prefix.size(), mode_end - prefix.size());
+        const std::string dof = name.substr(mode_end + 1, dof_end - mode_end - 1);
+        const std::string gain = name.substr(dof_end + 1);
+
+        auto found = std::find_if(
+                m_control_modes.modes.begin(),
+                m_control_modes.modes.end(),
+                [&mode](const mvp_msgs::msg::ControlMode& m) -> bool {
+                return m.name == mode;
+            }
+        );
+        if(found == m_control_modes.modes.end()) {
+            continue;
+        }
+
+        mvp_msgs::msg::PidGains *pid = nullptr;
+        if(dof == CONF_DOF_X) { pid = &found->pid_x; }
+        else if(dof == CONF_DOF_Y) { pid = &found->pid_y; }
+        else if(dof == CONF_DOF_Z) { pid = &found->pid_z; }
+        else if(dof == CONF_DOF_ROLL) { pid = &found->pid_roll; }
+        else if(dof == CONF_DOF_PITCH) { pid = &found->pid_pitch; }
+        else if(dof == CONF_DOF_YAW) { pid = &found->pid_yaw; }
+        else if(dof == CONF_DOF_U) { pid = &found->pid_u; }
+        else if(dof == CONF_DOF_V) { pid = &found->pid_v; }
+        else if(dof == CONF_DOF_W) { pid = &found->pid_w; }
+        else if(dof == CONF_DOF_P) { pid = &found->pid_p; }
+        else if(dof == CONF_DOF_Q) { pid = &found->pid_q; }
+        else if(dof == CONF_DOF_R) { pid = &found->pid_r; }
+        else { continue; }
+
+        const double value = param.as_double();
+        if(gain == CONF_PID_P) { pid->kp = value; }
+        else if(gain == CONF_PID_I) { pid->ki = value; }
+        else if(gain == CONF_PID_D) { pid->kd = value; }
+        else if(gain == CONF_PID_V) { pid->kv = value; }
+        else if(gain == CONF_PID_MAX) { pid->pid_max = value; }
+        else if(gain == CONF_PID_MIN) { pid->pid_min = value; }
+        else { continue; }
+
+        RCLCPP_INFO_STREAM(this->get_logger(), "Parameter " << name << " set to " << value);
+
+        if(mode == m_control_mode) {
+            reload = true;
+        }
+    }
+
+    // the active mode changed: load its gains into the controller
+    if(reload) {
+        f_amend_control_mode(m_control_mode, true);
+    }
+}
 
 bool MvpControlROS::f_amend_set_point(
     const mvp_msgs::msg::ControlProcess::SharedPtr set_point) {
